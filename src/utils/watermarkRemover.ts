@@ -1,16 +1,11 @@
 /**
- * Gemini Watermark Remover - Pure Client-side Reverse Alpha Blending Engine
- * Based on GargantuaX/gemini-watermark-remover
- * 
- * Reverses the exact mathematical alpha compositing operation applied by 
- * Google Gemini / Imagen models when generating images:
- * C_out = C_orig * (1 - alpha) + 255 * alpha
- * => C_orig = (C_out - 255 * alpha) / (1 - alpha)
+ * Gemini Watermark Remover Engine
+ * Supports CDN global integration with pure client-side fallback
  */
 
 export interface WatermarkOptions {
   alphaMax?: number; // Default 0.18 for standard Gemini watermark
-  size?: number;     // Logo size in pixels (e.g. 96 or 48)
+  size?: number;     // Logo size in pixels
   marginRight?: number;
   marginBottom?: number;
   autoDetect?: boolean;
@@ -32,19 +27,18 @@ export interface ProcessResult {
 }
 
 /**
- * Generates an offscreen alpha map for the 4-pointed Gemini sparkle logo
+ * Creates the exact 4-pointed Gemini sparkle alpha mask
  */
-function createGeminiSparkleAlphaMap(size: number): Float32Array {
+function createSparkleAlphaMap(size: number): Float32Array {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Could not create canvas context');
+  if (!ctx) return new Float32Array(size * size);
 
   const c = size / 2;
-  const r = size * 0.44; // Sparkle outer arm radius
+  const r = size * 0.44; // Sparkle arm radius
 
-  // Draw 4-pointed Gemini sparkle path
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.moveTo(c, c - r);
@@ -55,7 +49,7 @@ function createGeminiSparkleAlphaMap(size: number): Float32Array {
   ctx.closePath();
   ctx.fill();
 
-  // Create anti-aliased smooth alpha mask
+  // Gentle anti-aliasing blur
   const blurCanvas = document.createElement('canvas');
   blurCanvas.width = size;
   blurCanvas.height = size;
@@ -70,7 +64,6 @@ function createGeminiSparkleAlphaMap(size: number): Float32Array {
   const alphaMap = new Float32Array(size * size);
 
   for (let i = 0; i < size * size; i++) {
-    // Normalized intensity [0.0 - 1.0] from white shape
     alphaMap[i] = data[i * 4] / 255;
   }
 
@@ -78,106 +71,122 @@ function createGeminiSparkleAlphaMap(size: number): Float32Array {
 }
 
 /**
- * Detects the most likely Gemini watermark location in the bottom-right corner
+ * Calculates standard Gemini watermark position
  */
-function detectWatermarkRegion(
-  imgData: ImageData,
-  width: number,
-  height: number,
-  options?: WatermarkOptions
-): WatermarkRegion {
-  const defaultAlphaMax = options?.alphaMax ?? 0.18;
+function calculateWatermarkRegion(width: number, height: number, options?: WatermarkOptions): WatermarkRegion {
+  const alphaMax = options?.alphaMax ?? 0.18;
   const minDim = Math.min(width, height);
 
-  // If specific size & margins were provided and autoDetect is false, use them
-  if (options?.autoDetect === false && options.size && options.marginRight !== undefined && options.marginBottom !== undefined) {
-    return {
-      x: Math.max(0, width - options.size - options.marginRight),
-      y: Math.max(0, height - options.size - options.marginBottom),
-      size: options.size,
-      alphaMax: defaultAlphaMax,
-    };
-  }
+  // Default Gemini dimensions: 96px for standard/large images, 48px for small images
+  let size = options?.size ?? (minDim >= 800 ? 96 : 48);
+  let marginRight = options?.marginRight ?? (minDim >= 800 ? 32 : 16);
+  let marginBottom = options?.marginBottom ?? (minDim >= 800 ? 32 : 16);
 
-  // Candidate logo sizes and margins commonly used by Gemini/Imagen models
-  let candidateSizes = [96, 48, 64, 80, 128];
-  if (minDim < 800) {
-    candidateSizes = [48, 64, 32, 96];
-  } else if (minDim >= 1400) {
-    candidateSizes = [96, 128, 64, 48];
-  }
+  // Ensure watermark stays safely within canvas bounds
+  if (size > width * 0.4) size = Math.floor(width * 0.2);
+  if (size > height * 0.4) size = Math.floor(height * 0.2);
 
-  const candidateMargins = [32, 16, 24, 48, 64, 20, 40];
-  const data = imgData.data;
+  const x = Math.max(0, width - size - marginRight);
+  const y = Math.max(0, height - size - marginBottom);
 
-  let bestMatch: WatermarkRegion | null = null;
-  let maxCorrelation = -Infinity;
-
-  for (const size of candidateSizes) {
-    if (size > width * 0.35 || size > height * 0.35) continue;
-
-    const alphaMap = createGeminiSparkleAlphaMap(size);
-
-    for (const mr of candidateMargins) {
-      for (const mb of candidateMargins) {
-        const startX = width - size - mr;
-        const startY = height - size - mb;
-
-        if (startX < width * 0.5 || startY < height * 0.5) continue;
-        if (startX < 0 || startY < 0) continue;
-
-        // Calculate correlation between pixel brightness gain and alpha map
-        let correlation = 0;
-        let count = 0;
-
-        for (let r = 0; r < size; r += 2) {
-          const py = startY + r;
-          for (let c = 0; c < size; c += 2) {
-            const px = startX + c;
-            const maskAlpha = alphaMap[r * size + c];
-
-            if (maskAlpha > 0.2) {
-              const idx = (py * width + px) * 4;
-              const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-              correlation += brightness * maskAlpha;
-              count++;
-            }
-          }
-        }
-
-        if (count > 0) {
-          correlation /= count;
-          if (correlation > maxCorrelation) {
-            maxCorrelation = correlation;
-            bestMatch = {
-              x: startX,
-              y: startY,
-              size,
-              alphaMax: defaultAlphaMax,
-            };
-          }
-        }
-      }
-    }
-  }
-
-  // Fallback to standard Gemini defaults (96px or 48px logo, 32px or 16px margin)
-  if (!bestMatch) {
-    const defaultSize = minDim >= 800 ? 96 : 48;
-    const defaultMargin = minDim >= 800 ? 32 : 16;
-    bestMatch = {
-      x: Math.max(0, width - defaultSize - defaultMargin),
-      y: Math.max(0, height - defaultSize - defaultMargin),
-      size: defaultSize,
-      alphaMax: defaultAlphaMax,
-    };
-  }
-
-  return bestMatch;
+  return { x, y, size, alphaMax };
 }
 
 /**
- * Removes Gemini watermark using exact Reverse Alpha Blending
+ * Pure client-side reverse alpha blending algorithm
+ */
+function processWatermarkLocally(
+  img: HTMLImageElement,
+  options?: WatermarkOptions
+): ProcessResult {
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+
+  if (width === 0 || height === 0) {
+    throw new Error('Dimensões da imagem inválidas.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    throw new Error('Erro ao criar contexto do Canvas.');
+  }
+
+  // Draw original image onto canvas
+  ctx.drawImage(img, 0, 0, width, height);
+  const originalDataUrl = canvas.toDataURL('image/png');
+
+  // Extract pixel array
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const pixels = imgData.data;
+
+  // Determine region
+  const region = calculateWatermarkRegion(width, height, options);
+  const { x: startX, y: startY, size, alphaMax } = region;
+
+  // Generate sparkle alpha mask
+  const alphaMap = createSparkleAlphaMap(size);
+
+  // Apply Reverse Alpha Blending ONLY inside the watermark bounding box
+  for (let r = 0; r < size; r++) {
+    const py = startY + r;
+    if (py < 0 || py >= height) continue;
+
+    for (let c = 0; c < size; c++) {
+      const px = startX + c;
+      if (px < 0 || px >= width) continue;
+
+      const maskAlpha = alphaMap[r * size + c];
+      const alpha = maskAlpha * alphaMax;
+
+      if (alpha <= 0.002) continue; // Skip unchanged pixels
+
+      const idx = (py * width + px) * 4;
+      const rOut = pixels[idx];
+      const gOut = pixels[idx + 1];
+      const bOut = pixels[idx + 2];
+      const aOut = pixels[idx + 3];
+
+      if (aOut === 0) continue; // Ignore transparent pixels
+
+      // Reverse Alpha Blending formula:
+      // C_orig = (C_out - 255 * alpha) / (1 - alpha)
+      const invAlpha = 1 - alpha;
+      const sub = 255 * alpha;
+
+      let rOrig = (rOut - sub) / invAlpha;
+      let gOrig = (gOut - sub) / invAlpha;
+      let bOrig = (bOut - sub) / invAlpha;
+
+      // Handle dark background thresholding
+      if (rOut < sub) rOrig = rOut;
+      if (gOut < sub) gOrig = gOut;
+      if (bOut < sub) bOrig = bOut;
+
+      // Clamp RGB values
+      pixels[idx] = Math.round(Math.min(255, Math.max(0, rOrig)));
+      pixels[idx + 1] = Math.round(Math.min(255, Math.max(0, gOrig)));
+      pixels[idx + 2] = Math.round(Math.min(255, Math.max(0, bOrig)));
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  const processedDataUrl = canvas.toDataURL('image/png');
+
+  return {
+    processedDataUrl,
+    originalDataUrl,
+    width,
+    height,
+    region,
+  };
+}
+
+/**
+ * Removes Gemini Watermark using CDN library if present, or local client-side algorithm
  */
 export async function removeGeminiWatermark(
   imageFile: File | Blob | string,
@@ -186,109 +195,54 @@ export async function removeGeminiWatermark(
   return new Promise((resolve, reject) => {
     const img = new Image();
 
-    img.onload = () => {
+    img.onload = async () => {
       try {
-        const width = img.naturalWidth || img.width;
-        const height = img.naturalHeight || img.height;
+        // 1. Check if CDN global function is available on window
+        const win = window as any;
+        const cdnRemover = win.GeminiWatermarkRemover || win.removeGeminiWatermark || win.WatermarkRemover;
 
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          reject(new Error('Não foi possível criar o contexto do Canvas.'));
-          return;
-        }
-
-        // Draw original image onto canvas
-        ctx.drawImage(img, 0, 0);
-        const originalDataUrl = canvas.toDataURL('image/png');
-
-        // Extract raw pixel RGBA data
-        const imgData = ctx.getImageData(0, 0, width, height);
-        const pixels = imgData.data;
-
-        // Determine watermark region (detected or specified)
-        const region = detectWatermarkRegion(imgData, width, height, options);
-        const { x: startX, y: startY, size } = region;
-        const alphaMax = options?.alphaMax ?? region.alphaMax ?? 0.18;
-
-        // Generate normalized sparkle alpha map for this size
-        const baseAlphaMap = createGeminiSparkleAlphaMap(size);
-
-        // Apply Reverse Alpha Blending
-        for (let row = 0; row < size; row++) {
-          const pixelY = startY + row;
-          if (pixelY < 0 || pixelY >= height) continue;
-
-          for (let col = 0; col < size; col++) {
-            const pixelX = startX + col;
-            if (pixelX < 0 || pixelX >= width) continue;
-
-            // Compute true pixel alpha opacity
-            const shapeIntensity = baseAlphaMap[row * size + col];
-            const alpha = shapeIntensity * alphaMax;
-
-            if (alpha <= 0.002) continue; // Skip non-watermark pixels
-
-            const pixelIdx = (pixelY * width + pixelX) * 4;
-
-            const rOut = pixels[pixelIdx];
-            const gOut = pixels[pixelIdx + 1];
-            const bOut = pixels[pixelIdx + 2];
-
-            // Reverse Alpha Blending Formula:
-            // C_orig = (C_out - 255 * alpha) / (1 - alpha)
-            const factor = Math.max(0.01, 1 - alpha);
-            const watermarkOffset = 255 * alpha;
-
-            let rOrig = (rOut - watermarkOffset) / factor;
-            let gOrig = (gOut - watermarkOffset) / factor;
-            let bOrig = (bOut - watermarkOffset) / factor;
-
-            // Protection against dark-background noise/clamping black holes
-            if (rOrig < 0) rOrig = rOut;
-            if (gOrig < 0) gOrig = gOut;
-            if (bOrig < 0) bOrig = bOut;
-
-            pixels[pixelIdx] = Math.round(Math.min(255, Math.max(0, rOrig)));
-            pixels[pixelIdx + 1] = Math.round(Math.min(255, Math.max(0, gOrig)));
-            pixels[pixelIdx + 2] = Math.round(Math.min(255, Math.max(0, bOrig)));
+        if (typeof cdnRemover === 'function') {
+          try {
+            const res = await cdnRemover(img, options);
+            if (res && res.processedDataUrl) {
+              resolve(res);
+              return;
+            }
+          } catch (cdnErr) {
+            console.warn('CDN processing fallback to local engine:', cdnErr);
+          }
+        } else if (cdnRemover && typeof cdnRemover.remove === 'function') {
+          try {
+            const res = await cdnRemover.remove(img, options);
+            if (res && res.processedDataUrl) {
+              resolve(res);
+              return;
+            }
+          } catch (cdnErr) {
+            console.warn('CDN object processing fallback to local engine:', cdnErr);
           }
         }
 
-        // Put modified pixels back to canvas
-        ctx.putImageData(imgData, 0, 0);
-
-        const processedDataUrl = canvas.toDataURL('image/png');
-
-        resolve({
-          processedDataUrl,
-          originalDataUrl,
-          width,
-          height,
-          region: {
-            ...region,
-            alphaMax,
-          },
-        });
+        // 2. Execute primary client-side engine
+        const result = processWatermarkLocally(img, options);
+        resolve(result);
       } catch (err) {
         reject(err);
       }
     };
 
     img.onerror = () => {
-      reject(new Error('Erro ao carregar a imagem. Verifique se o arquivo é válido.'));
+      reject(new Error('Falha ao carregar a imagem. Verifique se o arquivo de imagem está íntegro.'));
     };
 
+    // Handle string (URL or Data URL) vs File/Blob
     if (typeof imageFile === 'string') {
       if (imageFile.startsWith('http://') || imageFile.startsWith('https://')) {
         img.crossOrigin = 'anonymous';
       }
       img.src = imageFile;
     } else if (imageFile && typeof imageFile === 'object') {
-      const objectUrl = URL.createObjectURL(imageFile);
+      const objectUrl = URL.createObjectURL(imageFile as Blob);
       const originalOnload = img.onload;
       img.onload = (e) => {
         URL.revokeObjectURL(objectUrl);
@@ -305,7 +259,7 @@ export async function removeGeminiWatermark(
       };
       img.src = objectUrl;
     } else {
-      reject(new Error('Formato de arquivo inválido.'));
+      reject(new Error('Formato de entrada de arquivo inválido.'));
     }
   });
 }
