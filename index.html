@@ -1,15 +1,54 @@
-<!doctype html>
-<html lang="pt-BR" class="dark">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Gemini Watermark Remover</title>
-    <!-- Gemini Watermark Remover Library / CDN -->
-    <script src="https://cdn.jsdelivr.net/npm/gemini-watermark-remover@1.0.0/dist/index.global.js" crossorigin="anonymous"></script>
-  </head>
-  <body class="bg-black text-white antialiased selection:bg-blue-600 selection:text-white">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Watermark Remover</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Importa o algoritmo compilado oficial direto do repositório original -->
+  <script src="https://cdn.jsdelivr.net/gh/GargantuaX/gemini-watermark-remover@main/release/gemini-watermark-remover.iife.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Gemini Watermark Remover</h1>
+      <p>Remova a marca d'água das imagens do Gemini diretamente no navegador.</p>
+    </header>
 
+    <main>
+      <!-- Área de Upload -->
+      <div id="drop-zone" class="upload-area">
+        <p>Arraste sua imagem aqui ou</p>
+        <label for="file-input" class="btn-select">Selecionar imagem</label>
+        <input type="file" id="file-input" accept="image/*" hidden>
+      </div>
+
+      <!-- Preview e Ações -->
+      <div id="process-section" class="hidden">
+        <div class="previews">
+          <div class="preview-box">
+            <h3>Imagem original</h3>
+            <img id="img-original" alt="Original">
+          </div>
+          <div class="preview-box">
+            <h3>Imagem processada</h3>
+            <img id="img-processed" alt="Processada" class="hidden">
+            <div id="loading" class="spinner-box hidden">
+              <div class="spinner"></div>
+              <p>Processando...</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btn-remove" class="btn-primary">Remover Marca d'Água</button>
+          <a id="btn-download" class="btn-primary hidden" download="gemini_sem_marca.png">Baixar imagem</a>
+          <button id="btn-reset" class="btn-secondary hidden">Nova imagem</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
