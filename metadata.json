@@ -1,0 +1,6 @@
+{
+  "name": "Gemini Watermark Remover",
+  "description": "Remova a marca d'água das imagens do Gemini diretamente no navegador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
